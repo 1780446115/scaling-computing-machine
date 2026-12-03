@@ -270,6 +270,13 @@ static bool adv_content_match(const uint8_t *adv, uint8_t adv_len,
     return ad_block_match(adv, adv_len) || ad_block_match(rsp, rsp_len);
 }
 
+/* 扫描命中后先停扫，等 STOP_COMPLETE 再发起连接
+ * —— esp_ble_gap_stop_scanning() 是异步的，紧接着 open 时扫描可能还在跑，
+ *    控制器会丢掉 CONNECT_IND，表现就是等 30 秒后报 133。
+ */
+static bool    s_peer_pending;
+static uint8_t s_pending_bda[6];
+
 /* ---------------- GAP 回调 ---------------- */
 
 static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
@@ -297,6 +304,18 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
         else
             ESP_LOGI(TAG, "scan started");
         break;
+    case ESP_GAP_BLE_SCAN_STOP_COMPLETE_EVT:
+        /* 扫描真正停下来了，这才能安全地发 CONNECT_IND */
+        if (s_peer_pending && s_peer_conn == INVALID_CONN) {
+            s_peer_pending = false;
+            memcpy(s_peer_bda, s_pending_bda, 6);
+            s_peer_opening = true;
+            ESP_LOGI(TAG, "scan stopped, opening %02X:%02X:%02X:%02X:%02X:%02X",
+                     s_peer_bda[0], s_peer_bda[1], s_peer_bda[2],
+                     s_peer_bda[3], s_peer_bda[4], s_peer_bda[5]);
+            esp_ble_gattc_open(s_gattc_if, s_peer_bda, BLE_ADDR_TYPE_PUBLIC, true);
+        }
+        break;
     case ESP_GAP_BLE_SCAN_RESULT_EVT:
         if (param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
         if (s_peer_conn != INVALID_CONN || s_peer_opening) break;
@@ -317,17 +336,12 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
         }
         if (!hit) break;
         esp_ble_gap_stop_scanning();
-        memcpy(s_peer_bda, param->scan_rst.bda, 6);
-        s_peer_opening = true;
-        /* 第奇数次用直连，偶数次用后台连接（两种机制轮流试） */
-        static uint8_t s_open_try;
-        bool direct = ((s_open_try++ & 1) == 0);
-        ESP_LOGI(TAG, "target found %02X:%02X:%02X:%02X:%02X:%02X rssi=%d evt=0x%02X direct=%d, opening",
-                 s_peer_bda[0], s_peer_bda[1], s_peer_bda[2],
-                 s_peer_bda[3], s_peer_bda[4], s_peer_bda[5],
-                 (int)param->scan_rst.rssi, (unsigned)param->scan_rst.ble_evt_type,
-                 (int)direct);
-        esp_ble_gattc_open(s_gattc_if, s_peer_bda, BLE_ADDR_TYPE_PUBLIC, direct);
+        memcpy(s_pending_bda, param->scan_rst.bda, 6);
+        s_peer_pending = true;
+        ESP_LOGI(TAG, "target found %02X:%02X:%02X:%02X:%02X:%02X rssi=%d evt=0x%02X, stop scan then open",
+                 s_pending_bda[0], s_pending_bda[1], s_pending_bda[2],
+                 s_pending_bda[3], s_pending_bda[4], s_pending_bda[5],
+                 (int)param->scan_rst.rssi, (unsigned)param->scan_rst.ble_evt_type);
         break;
     default:
         break;
