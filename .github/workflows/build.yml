@@ -1,0 +1,39 @@
+name: build-firmware
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Host unit test (patch engine)
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror -c main/patch.c -o /tmp/patch.o
+          gcc -std=c99 -Wall -Wextra -DPATCH_ENABLE=1 -DPATCH_CUSTOM_TABLES \
+              -Imain tests/test_patch.c main/patch.c -o /tmp/test_patch
+          /tmp/test_patch
+
+      - name: Build firmware
+        run: |
+          idf.py set-target esp32
+          idf.py build
+
+      - name: Merge to single image
+        run: cd build && python -m esptool --chip esp32 merge_bin -o ../esp32-relay-merged.bin @flash_args
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-relay-firmware
+          path: |
+            esp32-relay-merged.bin
+            build/esp32-relay.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+          if-no-files-found: error
