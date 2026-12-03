@@ -319,10 +319,15 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
         esp_ble_gap_stop_scanning();
         memcpy(s_peer_bda, param->scan_rst.bda, 6);
         s_peer_opening = true;
-        ESP_LOGI(TAG, "target found %02X:%02X:%02X:%02X:%02X:%02X, opening",
+        /* 第奇数次用直连，偶数次用后台连接（两种机制轮流试） */
+        static uint8_t s_open_try;
+        bool direct = ((s_open_try++ & 1) == 0);
+        ESP_LOGI(TAG, "target found %02X:%02X:%02X:%02X:%02X:%02X rssi=%d evt=0x%02X direct=%d, opening",
                  s_peer_bda[0], s_peer_bda[1], s_peer_bda[2],
-                 s_peer_bda[3], s_peer_bda[4], s_peer_bda[5]);
-        esp_ble_gattc_open(s_gattc_if, s_peer_bda, BLE_ADDR_TYPE_PUBLIC, true);
+                 s_peer_bda[3], s_peer_bda[4], s_peer_bda[5],
+                 (int)param->scan_rst.rssi, (unsigned)param->scan_rst.ble_evt_type,
+                 (int)direct);
+        esp_ble_gattc_open(s_gattc_if, s_peer_bda, BLE_ADDR_TYPE_PUBLIC, direct);
         break;
     default:
         break;
@@ -582,7 +587,8 @@ static void gattc_cb(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
     case ESP_GATTC_REG_EVT:
         s_gattc_if = gattc_if;
         esp_ble_gap_set_scan_params(&(esp_ble_scan_params_t){
-            .scan_type = BLE_SCAN_TYPE_ACTIVE,
+            .scan_type = BLE_SCAN_TYPE_PASSIVE,  /* 主动扫描会不断向表发 SCAN_REQ，
+                                                  * 表的射频可能一直在回包，接不到 CONNECT_IND */
             .own_addr_type = BLE_ADDR_TYPE_PUBLIC, /* 与实际使用的公共地址一致 */
             .scan_filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
             .scan_interval = 0x50, .scan_window = 0x30,
