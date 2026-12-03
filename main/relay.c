@@ -438,6 +438,14 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
         break;
 
     case ESP_GATTS_CONNECT_EVT:
+        /* 实测：本机主动连表时，Bluedroid 会同时向 GATTS 回调投一份 connect，
+         * remote_bda 就是 s_peer_bda。不拦的话 s_app_conn 被表顶掉，
+         * start_adv() 里「有连接就不广播」永远成立 → 板子从 App 列表消失。 */
+        if (s_peer_conn != INVALID_CONN || s_peer_opening ||
+            memcmp(param->connect.remote_bda, s_peer_bda, 6) == 0) {
+            ESP_LOGW(TAG, "gatts connect from peer(meter) bda, ignored");
+            break;
+        }
         if (s_app_conn != INVALID_CONN) {
             /* 第二个连接直接拒绝并断开 */
             ESP_LOGW(TAG, "second app conn %u rejected", param->connect.conn_id);
@@ -580,6 +588,11 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
         break;
 
     case ESP_GATTS_DISCONNECT_EVT:
+        /* 对称防护：表的断开也会被投到这里，不能让它清掉 App 的连接状态 */
+        if (memcmp(param->disconnect.remote_bda, s_peer_bda, 6) == 0) {
+            ESP_LOGW(TAG, "gatts disconnect from peer(meter) bda, ignored");
+            break;
+        }
         ESP_LOGI(TAG, "app disconnected, resume adv");
         s_app_conn = INVALID_CONN;
         s_notify_on = false;
