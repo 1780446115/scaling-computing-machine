@@ -180,6 +180,8 @@ static void start_adv(void)
 static void start_scan(void)
 {
     if (s_peer_conn != INVALID_CONN || s_peer_opening) return;
+    /* 扫描可能还处于 active（BTM 会报 already active 并拒掉 start），先停一次 */
+    esp_ble_gap_stop_scanning();
     esp_err_t ret = esp_ble_gap_start_scanning(0); /* 持续扫描，连上即停 */
     if (ret != ESP_OK)
         ESP_LOGW(TAG, "start scan failed: %s", esp_err_to_name(ret));
