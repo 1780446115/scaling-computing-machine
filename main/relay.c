@@ -163,9 +163,20 @@ static void enqueue_frame(uint8_t dir, const uint8_t *data, uint16_t len)
 
 /* ---------------- 广播 / 扫描 ---------------- */
 
+#ifndef RELAY_ADV_GATE_PEER
+#define RELAY_ADV_GATE_PEER 1   /* 1 = 表链路就绪前不对 App 露脸 */
+#endif
+
+static bool s_adv_on;   /* 广播是否在跑，供看门狗判定 */
+
 static void start_adv(void)
 {
     if (s_app_conn != INVALID_CONN) return; /* 有连接不广播 */
+#if RELAY_ADV_GATE_PEER
+    /* 表链路未就绪就不广播。否则 App 会先连上来，写入落到桩上，
+     * 桩回的样本校验不过 → App 判「当前设备可能存在异常」。 */
+    if (!s_peer_ready) return;
+#endif
     esp_err_t ret = esp_ble_gap_start_advertising(&(esp_ble_adv_params_t){
         .adv_int_min = 0x20, .adv_int_max = 0x40,
         .adv_type = ADV_TYPE_IND,
@@ -292,10 +303,12 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
         start_adv();
         break;
     case ESP_GAP_BLE_ADV_START_COMPLETE_EVT:
-        if (param->adv_start_cmpl.status != ESP_BT_STATUS_SUCCESS)
+        if (param->adv_start_cmpl.status != ESP_BT_STATUS_SUCCESS) {
             ESP_LOGW(TAG, "adv start status %d", param->adv_start_cmpl.status);
-        else
+        } else {
+            s_adv_on = true;
             ESP_LOGI(TAG, "adv started");
+        }
         break;
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
         start_scan();
@@ -435,6 +448,7 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
         s_app_mtu = 23;
         s_notify_on = false;
         esp_ble_gap_stop_advertising(); /* 有连接时停止广播 */
+        s_adv_on = false;
         ESP_LOGI(TAG, "app connected conn=%u  count=%lu/%lu", param->connect.conn_id,
                  (unsigned long)cfg_count(), (unsigned long)cfg_limit());
 #if CFG_COUNT_ON_CONNECT
@@ -475,7 +489,9 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
 #define STUB_ENABLE 1
 #endif
 #if STUB_ENABLE
-            if (s_peer_conn == INVALID_CONN && param->write.len >= 1) {
+            /* 三种情况都不许桩插话：正在连表、上电 30s 内、表已就绪 */
+            if (s_peer_conn == INVALID_CONN && !s_peer_opening &&
+                xTaskGetTickCount() > pdMS_TO_TICKS(30000) && param->write.len >= 1) {
                 static uint8_t s_stub_step;
                 static uint8_t s_aa_step;
                 const uint8_t *rsp = NULL;
@@ -752,7 +768,20 @@ static void bridge_task(void *arg)
     (void)arg;
     frame_msg_t *m;
     for (;;) {
-        if (xQueueReceive(s_frame_q, &m, portMAX_DELAY) != pdTRUE) continue;
+        /* 3s 超时兼作广播看门狗：stop_advertising 与随后的 start 抢时序，
+         * start 会被拒，之后没人补 → App 列表里彻底消失。这里补。 */
+        if (xQueueReceive(s_frame_q, &m, pdMS_TO_TICKS(3000)) != pdTRUE) {
+#if RELAY_ADV_GATE_PEER
+            bool want_adv = s_peer_ready;
+#else
+            bool want_adv = true;
+#endif
+            if (!s_adv_on && want_adv && s_app_conn == INVALID_CONN) {
+                ESP_LOGW(TAG, "adv watchdog: restarting adv");
+                start_adv();
+            }
+            continue;
+        }
 
         /* 改写前帧行：每帧必打 */
         log_frame("RAW", m->dir, m->len, m->data);
