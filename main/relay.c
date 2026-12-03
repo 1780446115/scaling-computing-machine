@@ -276,6 +276,8 @@ static bool adv_content_match(const uint8_t *adv, uint8_t adv_len,
  */
 static bool    s_peer_pending;
 static uint8_t s_pending_bda[6];
+static uint8_t s_pending_bda_type = BLE_ADDR_TYPE_PUBLIC; /* 取自 scan_rst.ble_addr_type，不写死 */
+static uint8_t s_peer_bda_type    = BLE_ADDR_TYPE_PUBLIC;
 
 /* ---------------- GAP 回调 ---------------- */
 
@@ -310,10 +312,14 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
             s_peer_pending = false;
             memcpy(s_peer_bda, s_pending_bda, 6);
             s_peer_opening = true;
-            ESP_LOGI(TAG, "scan stopped, opening %02X:%02X:%02X:%02X:%02X:%02X",
+            s_peer_bda_type = s_pending_bda_type;
+            ESP_LOGI(TAG, "scan stopped, opening %02X:%02X:%02X:%02X:%02X:%02X at=%u",
                      s_peer_bda[0], s_peer_bda[1], s_peer_bda[2],
-                     s_peer_bda[3], s_peer_bda[4], s_peer_bda[5]);
-            esp_ble_gattc_open(s_gattc_if, s_peer_bda, BLE_ADDR_TYPE_PUBLIC, true);
+                     s_peer_bda[3], s_peer_bda[4], s_peer_bda[5],
+                     (unsigned)s_peer_bda_type);
+            esp_err_t cret = esp_ble_gattc_open(s_gattc_if, s_peer_bda, s_peer_bda_type, true);
+            if (cret != ESP_OK)
+                ESP_LOGW(TAG, "gattc_open ret=%s", esp_err_to_name(cret));
         }
         break;
     case ESP_GAP_BLE_SCAN_RESULT_EVT:
@@ -337,11 +343,13 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
         if (!hit) break;
         esp_ble_gap_stop_scanning();
         memcpy(s_pending_bda, param->scan_rst.bda, 6);
+        s_pending_bda_type = param->scan_rst.ble_addr_type;   /* 0=public 1=random */
         s_peer_pending = true;
-        ESP_LOGI(TAG, "target found %02X:%02X:%02X:%02X:%02X:%02X rssi=%d evt=0x%02X, stop scan then open",
+        ESP_LOGI(TAG, "target found %02X:%02X:%02X:%02X:%02X:%02X rssi=%d evt=0x%02X at=%u, stop scan then open",
                  s_pending_bda[0], s_pending_bda[1], s_pending_bda[2],
                  s_pending_bda[3], s_pending_bda[4], s_pending_bda[5],
-                 (int)param->scan_rst.rssi, (unsigned)param->scan_rst.ble_evt_type);
+                 (int)param->scan_rst.rssi, (unsigned)param->scan_rst.ble_evt_type,
+                 (unsigned)s_pending_bda_type);
         break;
     default:
         break;
@@ -715,6 +723,9 @@ static void gattc_cb(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
         break;
 
     case ESP_GATTC_DISCONNECT_EVT:
+        if (s_peer_conn == INVALID_CONN)
+            ESP_LOGW(TAG, "open cancelled rsn=0x%x at=%u (never connected)",
+                     param->disconnect.reason, (unsigned)s_peer_bda_type);
         ESP_LOGI(TAG, "peer disconnected, resume scan");
         s_peer_conn = INVALID_CONN;
         s_peer_ready = false;
