@@ -441,7 +441,7 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
         /* 实测：本机主动连表时，Bluedroid 会同时向 GATTS 回调投一份 connect，
          * remote_bda 就是 s_peer_bda。不拦的话 s_app_conn 被表顶掉，
          * start_adv() 里「有连接就不广播」永远成立 → 板子从 App 列表消失。 */
-        if (s_peer_conn != INVALID_CONN || s_peer_opening ||
+        if ((s_peer_conn != INVALID_CONN || s_peer_opening) &&
             memcmp(param->connect.remote_bda, s_peer_bda, 6) == 0) {
             ESP_LOGW(TAG, "gatts connect from peer(meter) bda, ignored");
             break;
@@ -660,8 +660,11 @@ static void gattc_cb(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
         s_peer_svc_found = false;
         s_peer_ready = false;
         s_peer_mtu = 23;
-        esp_ble_gattc_send_mtu_req(gattc_if, s_peer_conn);
-        ESP_LOGI(TAG, "peer connected conn=%u", s_peer_conn);
+        /* 不向表发 MTU 请求：App 那条链路实测就是 23（无 MTU 交换事件），
+         * 只有 20B 净荷。我们若把对表链路抬到 40+，表会用 37B 单帧回传，
+         * 而 App 侧收不下 → BT_GATT: invalid response/indicate pkt size: 37, PDU 23。
+         * 保持 23，表就会像面对手机一样把长帧拆成 ≤20B 分片，行为与真机一致。 */
+        ESP_LOGI(TAG, "peer connected conn=%u (mtu 23, mirror app link)", s_peer_conn);
         esp_ble_gattc_search_service(gattc_if, s_peer_conn, NULL); /* 枚举全部服务 */
         break;
 
